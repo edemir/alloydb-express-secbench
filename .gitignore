@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+dist/
+build/
+*.egg-info/
+reports/*.json
+reports/*.md
+.env
+*.dmp
+*.sql.gz
