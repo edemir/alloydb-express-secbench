@@ -303,6 +303,16 @@ async def run_schema_crawler(
 
         esc_rows = await conn.fetch(
             """
+            WITH table_owners AS (
+                SELECT DISTINCT c.relowner
+                  FROM pg_class c
+                  JOIN pg_namespace n ON n.oid = c.relnamespace
+                 WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast', 'ai', 'google_ml')
+                   AND c.relkind IN ('r', 'p')
+                   AND NOT EXISTS (
+                       SELECT 1 FROM pg_depend d WHERE d.objid = c.oid AND d.deptype = 'e'
+                   )
+            )
             SELECT m_role.rolname AS member_role,
                    r_role.rolname AS target_role,
                    am.inherit_option,
@@ -310,9 +320,13 @@ async def run_schema_crawler(
               FROM pg_auth_members am
               JOIN pg_roles m_role ON m_role.oid = am.member
               JOIN pg_roles r_role ON r_role.oid = am.roleid
-             WHERE r_role.rolname = 'vault_owner'
-               AND m_role.rolname IN ('vault_runtime', 'vault_batch', 'vault_delegator', 'role_tenant_a', 'role_tenant_b')
-             ORDER BY 1
+             WHERE r_role.oid IN (SELECT relowner FROM table_owners)
+               AND m_role.rolcanlogin = true
+               AND NOT m_role.rolsuper
+               AND m_role.rolname NOT IN ('postgres', 'alloydbadmin', 'alloydbimportexport')
+               AND m_role.rolname NOT LIKE 'pg_%'
+               AND m_role.rolname NOT LIKE 'alloydb%'
+             ORDER BY 1, 2
             """
         )
         esc_paths = [
@@ -325,7 +339,7 @@ async def run_schema_crawler(
                 title="Role Escalation Graph & Noisy-Neighbor Resource Guardrails",
                 passed=(len(missing_guardrails) == 0 and len(esc_paths) == 0),
                 summary=(
-                    "Zero owner-escalation paths and all 4 runtime resource timeouts/limits configured."
+                    "Zero owner-escalation paths and all 3 runtime timeout guardrails configured."
                     if (not missing_guardrails and not esc_paths)
                     else f"Escalation paths={esc_paths}; missing runtime limits={missing_guardrails}"
                 ),
