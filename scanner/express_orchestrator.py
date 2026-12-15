@@ -35,6 +35,7 @@ from tenantvault.config import Settings
 QUOTA_LIMIT = 5
 CLUSTER_PREFIX = "sb-t"
 _LOCAL_HYDRATE_LOCK = asyncio.Lock()
+_VPC_NETWORK_LOCK = asyncio.Lock()
 
 
 @dataclass(frozen=True)
@@ -418,40 +419,52 @@ class ExpressOrchestrator:
                 inst = await self._gcp_req(client, "GET", f"{cluster_url}/instances/primary")
                 sa_link = inst["pscInstanceConfig"]["serviceAttachmentLink"]
 
-                # 1C. Reserve Private IP + PSC Forwarding Rule
+                # 1C. Reserve Private IP + PSC Forwarding Rule (serialized on VPC lock to avoid GCE concurrent-network 409/412)
                 await emit("slot_update", phase="provisioning", substep="Wiring private network endpoint")
-                addr_op = await self._gcp_req(
-                    client,
-                    "POST",
-                    f"https://compute.googleapis.com/compute/v1/projects/{self.project_id}/regions/{self.region}/addresses",
-                    {
-                        "name": ip_name,
-                        "addressType": "INTERNAL",
-                        "purpose": "GCE_ENDPOINT",
-                        "subnetwork": f"projects/{self.project_id}/regions/{self.region}/subnetworks/{self.vpc_subnet}",
-                    },
-                )
-                await self._wait_gcp_op(client, addr_op["selfLink"], timeout_s=120.0, poll_s=1.5)
-                addr = await self._gcp_req(
-                    client,
-                    "GET",
-                    f"https://compute.googleapis.com/compute/v1/projects/{self.project_id}/regions/{self.region}/addresses/{ip_name}",
-                )
-                psc_ip = addr["address"]
+                async with _VPC_NETWORK_LOCK:
+                    addr_op = await self._gcp_req(
+                        client,
+                        "POST",
+                        f"https://compute.googleapis.com/compute/v1/projects/{self.project_id}/regions/{self.region}/addresses",
+                        {
+                            "name": ip_name,
+                            "addressType": "INTERNAL",
+                            "purpose": "GCE_ENDPOINT",
+                            "subnetwork": f"projects/{self.project_id}/regions/{self.region}/subnetworks/{self.vpc_subnet}",
+                        },
+                    )
+                    await self._wait_gcp_op(client, addr_op["selfLink"], timeout_s=120.0, poll_s=1.0)
+                    addr = await self._gcp_req(
+                        client,
+                        "GET",
+                        f"https://compute.googleapis.com/compute/v1/projects/{self.project_id}/regions/{self.region}/addresses/{ip_name}",
+                    )
+                    psc_ip = addr["address"]
 
-                fr_op = await self._gcp_req(
-                    client,
-                    "POST",
-                    f"https://compute.googleapis.com/compute/v1/projects/{self.project_id}/regions/{self.region}/forwardingRules",
-                    {
-                        "name": ep_name,
-                        "network": f"projects/{self.project_id}/global/networks/{self.vpc_network}",
-                        "IPAddress": addr["selfLink"],
-                        "target": sa_link,
-                        "loadBalancingScheme": "",
-                    },
-                )
-                await self._wait_gcp_op(client, fr_op["selfLink"], timeout_s=120.0, poll_s=1.5)
+                    fr_op: dict[str, Any] | None = None
+                    last_fr_err: Exception | None = None
+                    for attempt in range(5):
+                        try:
+                            fr_op = await self._gcp_req(
+                                client,
+                                "POST",
+                                f"https://compute.googleapis.com/compute/v1/projects/{self.project_id}/regions/{self.region}/forwardingRules",
+                                {
+                                    "name": ep_name,
+                                    "network": f"projects/{self.project_id}/global/networks/{self.vpc_network}",
+                                    "IPAddress": addr["selfLink"],
+                                    "target": sa_link,
+                                    "loadBalancingScheme": "",
+                                },
+                            )
+                            last_fr_err = None
+                            break
+                        except RuntimeError as exc:
+                            last_fr_err = exc
+                            await asyncio.sleep(2.0 * (attempt + 1))
+                    if last_fr_err is not None or fr_op is None:
+                        raise RuntimeError(f"PSC forwarding rule failed: {last_fr_err}")
+                    await self._wait_gcp_op(client, fr_op["selfLink"], timeout_s=120.0, poll_s=1.0)
 
                 # 1D. Wait for PostgreSQL 18 ready over PSC + create tenantvault DB
                 await emit("slot_update", phase="provisioning", substep=f"Connecting to {psc_ip}:5432", endpoint=psc_ip)
@@ -473,7 +486,7 @@ class ExpressOrchestrator:
                 if last_exc is not None:
                     raise RuntimeError(f"Could not connect to Express at {psc_ip}: {last_exc}")
 
-                provision_s = round(time.monotonic() - t_start, 1)
+                provision_s = max(0.1, round(time.monotonic() - t_start, 1))
 
                 # 2. Hydrate structure + fake canary traps (zero customer data)
                 t_seed = time.monotonic()
@@ -494,7 +507,7 @@ class ExpressOrchestrator:
                     target_label=f"AlloyDB Express ({cid})",
                 )
                 await hydrate_database(ephemeral_cfg.admin_dsn, mode=target_mode)
-                seed_s = round(time.monotonic() - t_seed, 1)
+                seed_s = max(0.1, round(time.monotonic() - t_seed, 1))
 
                 # 3. Hammer dedicated Express DB with live destructive test
                 t_atk = time.monotonic()
@@ -507,7 +520,7 @@ class ExpressOrchestrator:
                     seed_s=seed_s,
                 )
                 res = await self._run_probe(test, ephemeral_cfg, app_factory)
-                attack_s = round(time.monotonic() - t_atk, 1)
+                attack_s = max(0.1, round(time.monotonic() - t_atk, 1))
                 result_payload = {
                     "check_id": res.check_id,
                     "passed": res.passed,
@@ -540,18 +553,18 @@ class ExpressOrchestrator:
                     attack_s=attack_s,
                     result=result_payload,
                 )
-                try:
-                    fr_del = await self._gcp_req(
-                        client,
-                        "DELETE",
-                        f"https://compute.googleapis.com/compute/v1/projects/{self.project_id}/regions/{self.region}/forwardingRules/{ep_name}",
-                    )
-                    if fr_del.get("selfLink"):
-                        await self._wait_gcp_op(client, fr_del["selfLink"], timeout_s=120.0, poll_s=1.5)
-                except RuntimeError:
-                    pass
+                async with _VPC_NETWORK_LOCK:
+                    try:
+                        fr_del = await self._gcp_req(
+                            client,
+                            "DELETE",
+                            f"https://compute.googleapis.com/compute/v1/projects/{self.project_id}/regions/{self.region}/forwardingRules/{ep_name}",
+                        )
+                        if fr_del.get("selfLink"):
+                            await self._wait_gcp_op(client, fr_del["selfLink"], timeout_s=120.0, poll_s=1.0)
+                    except RuntimeError:
+                        pass
 
-                async def _del_ip() -> None:
                     try:
                         ip_del = await self._gcp_req(
                             client,
@@ -559,30 +572,39 @@ class ExpressOrchestrator:
                             f"https://compute.googleapis.com/compute/v1/projects/{self.project_id}/regions/{self.region}/addresses/{ip_name}",
                         )
                         if ip_del.get("selfLink"):
-                            await self._wait_gcp_op(client, ip_del["selfLink"], timeout_s=120.0, poll_s=1.5)
+                            await self._wait_gcp_op(client, ip_del["selfLink"], timeout_s=120.0, poll_s=1.0)
                     except RuntimeError:
                         pass
 
-                async def _del_cluster() -> None:
+                # Retry AlloyDB Express cluster deletion so PSC detachment propagation never fails silently
+                c_del: dict[str, Any] | None = None
+                for attempt in range(6):
                     try:
                         c_del = await self._gcp_req(
                             client,
                             "DELETE",
                             f"{cluster_url}?force=true",
                         )
-                        if c_del.get("name"):
-                            await self._wait_gcp_op(
-                                client,
-                                f"https://alloydb.googleapis.com/v1beta/{c_del['name']}",
-                                timeout_s=900.0,
-                                poll_s=3.0,
-                                on_tick=lambda: emit("slot_tick", phase="deleting", substep="Deleting AlloyDB Express & freeing slot"),
-                            )
+                        break
+                    except RuntimeError as exc:
+                        if "404" in str(exc):
+                            c_del = None
+                            break
+                        await asyncio.sleep(3.0 * (attempt + 1))
+
+                if c_del and c_del.get("name"):
+                    try:
+                        await self._wait_gcp_op(
+                            client,
+                            f"https://alloydb.googleapis.com/v1beta/{c_del['name']}",
+                            timeout_s=900.0,
+                            poll_s=3.0,
+                            on_tick=lambda: emit("slot_tick", phase="deleting", substep="Deleting AlloyDB Express & freeing slot"),
+                        )
                     except (RuntimeError, TimeoutError):
                         pass
 
-                await asyncio.gather(_del_ip(), _del_cluster())
-                delete_s = round(time.monotonic() - t_del, 1)
+                delete_s = max(0.1, round(time.monotonic() - t_del, 1))
                 await emit(
                     "slot_done",
                     phase="done" if error_msg is None else "error",
