@@ -67,3 +67,31 @@ class Settings:
                 else "Local PostgreSQL 18 (pgvector)",
             ),
         )
+
+    @classmethod
+    def for_target(
+        cls,
+        *,
+        host: str,
+        port: int | str,
+        db: str,
+        admin_password: str,
+        sslmode: str = "",
+        vuln_mode: bool = True,
+        target_label: str = "AlloyDB Express (PostgreSQL 18)",
+        pool_max_size: int = 4,
+    ) -> Settings:
+        qs = f"?sslmode={sslmode}" if sslmode else ""
+        return cls(
+            runtime_dsn=f"postgresql://vault_runtime:SbRun!2026_92x@{host}:{port}/{db}{qs}",
+            batch_dsn=f"postgresql://vault_batch:SbBat!2026_93x@{host}:{port}/{db}{qs}",
+            delegator_dsn=f"postgresql://vault_delegator:SbDel!2026_94x@{host}:{port}/{db}{qs}",
+            admin_dsn=f"postgresql://postgres:{quote(admin_password, safe='')}@{host}:{port}/{db}{qs}",
+            tenant_a_dsn=f"postgresql://role_tenant_a:SbTnA!2026_95x@{host}:{port}/{db}{qs}",
+            vuln_mode=vuln_mode,
+            pool_min_size=0,
+            pool_max_size=pool_max_size,
+            connect_timeout=35.0,
+            target_label=target_label,
+        )
+

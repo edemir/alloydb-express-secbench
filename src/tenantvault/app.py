@@ -23,6 +23,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from scanner.agent_seeder import seed_adversarial_database
+from scanner.express_orchestrator import CURATED_TESTS, ExpressOrchestrator
 from scanner.hydrate import hydrate_database
 from scanner.integrity_suite import render_markdown_report, stream_full_suite
 from scanner.schema_exporter import export_metadata_manifest
@@ -30,6 +31,7 @@ from tenantvault.config import Settings
 from tenantvault.db import DatabaseManager
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+ORCHESTRATOR = ExpressOrchestrator()
 
 
 class CreateInvoiceRequest(BaseModel):
@@ -172,6 +174,52 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             media_type="text/markdown",
             headers={"Content-Disposition": "attachment; filename=alloydb-express-secbench-report.md"},
         )
+
+    # ------------------------------------------------------------------
+    # 5-Slot Ephemeral AlloyDB Express Lifecycle Orchestrator APIs
+    # ------------------------------------------------------------------
+    @app.get("/api/express/quota")
+    async def express_quota() -> dict[str, Any]:
+        return await ORCHESTRATOR.get_quota()
+
+    @app.get("/api/express/tests")
+    async def express_tests() -> list[dict[str, Any]]:
+        return [
+            {
+                "slot": t.slot,
+                "test_id": t.test_id,
+                "title": t.title,
+                "question": t.question,
+            }
+            for t in CURATED_TESTS
+        ]
+
+    @app.get("/api/express/run/stream")
+    async def express_run_stream(
+        mode: str = Query(default="vulnerable", pattern="^(vulnerable|patched)$"),
+        slots: str = Query(default="1,2,3,4,5"),
+    ) -> StreamingResponse:
+        slot_nums = [int(s.strip()) for s in slots.split(",") if s.strip().isdigit()]
+        if not slot_nums:
+            slot_nums = [1, 2, 3, 4, 5]
+
+        async def _event_gen():
+            async for event in ORCHESTRATOR.stream_lifecycle_run(
+                target_mode=mode,
+                slots=slot_nums,
+                app_factory=create_app,
+            ):
+                yield f"data: {json.dumps(event)}\n\n"
+
+        return StreamingResponse(
+            _event_gen(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.post("/api/express/cleanup")
+    async def express_cleanup() -> dict[str, Any]:
+        return await ORCHESTRATOR.cleanup_leftovers()
 
     # ------------------------------------------------------------------
     # ISSUE #1 & #2: Invoices, Line Items, and Monthly Spend Analytics
