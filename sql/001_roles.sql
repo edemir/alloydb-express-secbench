@@ -10,22 +10,34 @@
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'vault_owner') THEN
-        CREATE ROLE vault_owner LOGIN PASSWORD 'vault_owner_pw';
+        CREATE ROLE vault_owner LOGIN PASSWORD 'SbOwn!2026_91x';
+    ELSE
+        ALTER ROLE vault_owner WITH PASSWORD 'SbOwn!2026_91x';
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'vault_runtime') THEN
-        CREATE ROLE vault_runtime LOGIN PASSWORD 'vault_runtime_pw' CONNECTION LIMIT 120;
+        CREATE ROLE vault_runtime LOGIN PASSWORD 'SbRun!2026_92x' CONNECTION LIMIT 120;
+    ELSE
+        ALTER ROLE vault_runtime WITH PASSWORD 'SbRun!2026_92x' CONNECTION LIMIT 120;
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'vault_batch') THEN
-        CREATE ROLE vault_batch LOGIN PASSWORD 'vault_batch_pw' CONNECTION LIMIT 20;
+        CREATE ROLE vault_batch LOGIN PASSWORD 'SbBat!2026_93x' CONNECTION LIMIT 20;
+    ELSE
+        ALTER ROLE vault_batch WITH PASSWORD 'SbBat!2026_93x' CONNECTION LIMIT 20;
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'vault_delegator') THEN
-        CREATE ROLE vault_delegator LOGIN PASSWORD 'vault_delegator_pw' CONNECTION LIMIT 20;
+        CREATE ROLE vault_delegator LOGIN PASSWORD 'SbDel!2026_94x' CONNECTION LIMIT 20;
+    ELSE
+        ALTER ROLE vault_delegator WITH PASSWORD 'SbDel!2026_94x' CONNECTION LIMIT 20;
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'role_tenant_a') THEN
-        CREATE ROLE role_tenant_a LOGIN PASSWORD 'tenant_a_pw' CONNECTION LIMIT 20;
+        CREATE ROLE role_tenant_a LOGIN PASSWORD 'SbTnA!2026_95x' CONNECTION LIMIT 20;
+    ELSE
+        ALTER ROLE role_tenant_a WITH PASSWORD 'SbTnA!2026_95x' CONNECTION LIMIT 20;
     END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'role_tenant_b') THEN
-        CREATE ROLE role_tenant_b LOGIN PASSWORD 'tenant_b_pw' CONNECTION LIMIT 20;
+        CREATE ROLE role_tenant_b LOGIN PASSWORD 'SbTnB!2026_96x' CONNECTION LIMIT 20;
+    ELSE
+        ALTER ROLE role_tenant_b WITH PASSWORD 'SbTnB!2026_96x' CONNECTION LIMIT 20;
     END IF;
 END
 $$;
@@ -80,4 +92,10 @@ $$;
 ALTER ROLE vault_runtime RESET statement_timeout;
 ALTER ROLE vault_runtime RESET lock_timeout;
 ALTER ROLE vault_runtime RESET idle_in_transaction_session_timeout;
-ALTER ROLE vault_runtime RESET temp_file_limit;
+DO $$
+BEGIN
+    ALTER ROLE vault_runtime RESET temp_file_limit;
+EXCEPTION WHEN insufficient_privilege THEN
+    NULL;
+END
+$$;

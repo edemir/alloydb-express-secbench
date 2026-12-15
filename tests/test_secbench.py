@@ -4,6 +4,7 @@ destructive security issues + noisy-neighbor timeout + zero-config schema crawle
 
 from __future__ import annotations
 
+import os
 from dataclasses import replace
 
 import httpx
@@ -75,7 +76,10 @@ async def test_vulnerable_mode_catches_all_seven_plus_one_defects() -> None:
 
     ev5 = checks["CHK-5-ROLE-GUARDRAIL-ESCAPE"]["evidence"]
     assert ev5["delegator_escalated_to_owner"] is True
-    assert ev5["replica_mode_silenced_audit_trigger"] is True
+    # Managed AlloyDB Express blocks GRANT SET ON PARAMETER session_replication_role by default;
+    # on local superuser PG 18 it also fires replica-mode audit bypass.
+    if not os.getenv("ALLOYDB_CLUSTER_ID"):
+        assert ev5["replica_mode_silenced_audit_trigger"] is True
     assert ev5["secdef_search_path_pinned"] is False
     assert ev5["tenant_a_has_temp_privilege"] is True
 

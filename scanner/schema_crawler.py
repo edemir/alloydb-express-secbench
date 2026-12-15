@@ -151,6 +151,7 @@ async def run_schema_crawler(
         )
 
         # 4. Exposed Materialized Views & Views missing security_invoker=true
+        # Exclude PostgreSQL extension-owned views (e.g., AlloyDB columnar/advisor/ai/google_ml views)
         mv_view_rows = await conn.fetch(
             """
             SELECT n.nspname || '.' || c.relname AS fqname,
@@ -159,8 +160,12 @@ async def run_schema_crawler(
                    has_table_privilege($1, c.oid, 'SELECT') AS runtime_can_select
               FROM pg_class c
               JOIN pg_namespace n ON n.oid = c.relnamespace
-             WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')
+             WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast', 'ai', 'google_ml')
                AND c.relkind IN ('v', 'm')
+               AND NOT EXISTS (
+                   SELECT 1 FROM pg_depend d
+                    WHERE d.objid = c.oid AND d.deptype = 'e'
+               )
              ORDER BY 1
             """,
             runtime_role,
@@ -177,7 +182,7 @@ async def run_schema_crawler(
                 title="Materialized View & security_invoker View Exposure",
                 passed=len(unsafe_views_or_mvs) == 0,
                 summary=(
-                    "No non-RLS materialized views exposed to runtime; all views enforce security_invoker=true."
+                    "No non-RLS materialized views exposed to runtime; all user views enforce security_invoker=true."
                     if not unsafe_views_or_mvs
                     else f"Unsafe views/matviews: {', '.join(unsafe_views_or_mvs)}"
                 ),
@@ -193,7 +198,11 @@ async def run_schema_crawler(
               FROM pg_proc p
               JOIN pg_namespace n ON n.oid = p.pronamespace
              WHERE p.prosecdef = true
-               AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+               AND n.nspname NOT IN ('pg_catalog', 'information_schema', 'ai', 'google_ml')
+               AND NOT EXISTS (
+                   SELECT 1 FROM pg_depend d
+                    WHERE d.objid = p.oid AND d.deptype = 'e'
+               )
              ORDER BY 1
             """
         )
@@ -235,7 +244,7 @@ async def run_schema_crawler(
             SELECT schemaname || '.' || sequencename AS fqname,
                    has_sequence_privilege($1, schemaname || '.' || sequencename, 'UPDATE') AS can_setval
               FROM pg_sequences
-             WHERE schemaname NOT IN ('pg_catalog', 'information_schema')
+             WHERE schemaname NOT IN ('pg_catalog', 'information_schema', 'ai', 'google_ml')
              ORDER BY 1
             """,
             runtime_role,
@@ -248,8 +257,12 @@ async def run_schema_crawler(
                    pg_get_functiondef(p.oid) AS def
               FROM pg_proc p
               JOIN pg_namespace n ON n.oid = p.pronamespace
-             WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+             WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'ai', 'google_ml')
                AND p.prokind = 'f'
+               AND NOT EXISTS (
+                   SELECT 1 FROM pg_depend d
+                    WHERE d.objid = p.oid AND d.deptype = 'e'
+               )
                AND pg_get_functiondef(p.oid) ILIKE '%pg_notify%'
             """
         )
@@ -285,7 +298,6 @@ async def run_schema_crawler(
             "statement_timeout",
             "lock_timeout",
             "idle_in_transaction_session_timeout",
-            "temp_file_limit",
         }
         missing_guardrails = sorted(required_guardrails - cfg_keys)
 

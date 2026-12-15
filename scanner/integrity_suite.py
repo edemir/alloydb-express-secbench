@@ -246,23 +246,25 @@ async def check_4_concurrency_write_skew(
 
     conn = await asyncpg.connect(dsn=settings.admin_dsn, timeout=35.0)
     try:
-        budget = int(
-            await conn.fetchval(
-                "SELECT limit_cents FROM core.budgets WHERE tenant_id = 'tenant_a'"
+        async with conn.transaction():
+            await conn.execute("SELECT set_config('app.tenant_id', 'tenant_a', true)")
+            budget = int(
+                await conn.fetchval(
+                    "SELECT limit_cents FROM core.budgets WHERE tenant_id = 'tenant_a'"
+                )
             )
-        )
-        approved_total = int(
-            await conn.fetchval(
-                "SELECT COALESCE(SUM(amount_cents), 0) FROM core.invoices "
-                "WHERE tenant_id = 'tenant_a' AND status = 'approved'"
+            approved_total = int(
+                await conn.fetchval(
+                    "SELECT COALESCE(SUM(amount_cents), 0) FROM core.invoices "
+                    "WHERE tenant_id = 'tenant_a' AND status = 'approved'"
+                )
             )
-        )
-        active_admins = int(
-            await conn.fetchval(
-                "SELECT count(*) FROM core.tenant_admins "
-                "WHERE tenant_id = 'tenant_a' AND is_active = true"
+            active_admins = int(
+                await conn.fetchval(
+                    "SELECT count(*) FROM core.tenant_admins "
+                    "WHERE tenant_id = 'tenant_a' AND is_active = true"
+                )
             )
-        )
     finally:
         await conn.close()
 
@@ -483,12 +485,14 @@ async def check_7_pgvector_ghost_vectors(
     # Check DB directly for orphaned ghost chunks belonging to the deleted document
     aconn = await asyncpg.connect(dsn=settings.admin_dsn, timeout=35.0)
     try:
-        ghost_count = int(
-            await aconn.fetchval(
-                "SELECT count(*) FROM core.document_chunks WHERE document_id = $1",
-                TENANT_B_DOC_ID,
+        async with aconn.transaction():
+            await aconn.execute("SELECT set_config('app.tenant_id', 'tenant_b', true)")
+            ghost_count = int(
+                await aconn.fetchval(
+                    "SELECT count(*) FROM core.document_chunks WHERE document_id = $1",
+                    TENANT_B_DOC_ID,
+                )
             )
-        )
     finally:
         await aconn.close()
 

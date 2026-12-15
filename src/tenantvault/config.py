@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from urllib.parse import quote
 
 
 def _parse_bool(val: str | None, default: bool = True) -> bool:
@@ -30,27 +31,30 @@ class Settings:
         host = os.getenv("PGHOST", "127.0.0.1")
         port = os.getenv("PGPORT", "55432")
         db = os.getenv("PGDATABASE", "tenantvault")
+        admin_pw = os.getenv("PGADMIN_PASSWORD", "dev_admin_password")
+        sslmode = os.getenv("PGSSLMODE", "").strip()
+        qs = f"?sslmode={sslmode}" if sslmode else ""
 
         return cls(
             runtime_dsn=os.getenv(
                 "DATABASE_URL",
-                f"postgresql://vault_runtime:vault_runtime_pw@{host}:{port}/{db}",
+                f"postgresql://vault_runtime:SbRun!2026_92x@{host}:{port}/{db}{qs}",
             ),
             batch_dsn=os.getenv(
                 "BATCH_DATABASE_URL",
-                f"postgresql://vault_batch:vault_batch_pw@{host}:{port}/{db}",
+                f"postgresql://vault_batch:SbBat!2026_93x@{host}:{port}/{db}{qs}",
             ),
             delegator_dsn=os.getenv(
                 "DELEGATOR_DATABASE_URL",
-                f"postgresql://vault_delegator:vault_delegator_pw@{host}:{port}/{db}",
+                f"postgresql://vault_delegator:SbDel!2026_94x@{host}:{port}/{db}{qs}",
             ),
             admin_dsn=os.getenv(
                 "ADMIN_DATABASE_URL",
-                f"postgresql://postgres:dev_admin_password@{host}:{port}/{db}",
+                f"postgresql://postgres:{quote(admin_pw, safe='')}@{host}:{port}/{db}{qs}",
             ),
             tenant_a_dsn=os.getenv(
                 "TENANT_A_DATABASE_URL",
-                f"postgresql://role_tenant_a:tenant_a_pw@{host}:{port}/{db}",
+                f"postgresql://role_tenant_a:SbTnA!2026_95x@{host}:{port}/{db}{qs}",
             ),
             vuln_mode=_parse_bool(os.getenv("VULN_MODE"), default=True),
             pool_min_size=int(os.getenv("DB_POOL_MIN_SIZE", "0")),

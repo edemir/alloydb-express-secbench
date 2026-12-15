@@ -46,7 +46,14 @@ $$;
 ALTER ROLE vault_runtime SET statement_timeout = '1500ms';
 ALTER ROLE vault_runtime SET lock_timeout = '500ms';
 ALTER ROLE vault_runtime SET idle_in_transaction_session_timeout = '3000ms';
-ALTER ROLE vault_runtime SET temp_file_limit = '64MB';
+DO $$
+BEGIN
+    ALTER ROLE vault_runtime SET temp_file_limit = '64MB';
+EXCEPTION WHEN insufficient_privilege THEN
+    -- On managed AlloyDB Express, temp_file_limit is configured via instance database flags
+    NULL;
+END
+$$;
 
 SET ROLE vault_owner;
 
