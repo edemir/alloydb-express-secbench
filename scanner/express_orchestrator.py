@@ -576,9 +576,11 @@ class ExpressOrchestrator:
                     except RuntimeError:
                         pass
 
-                # Retry AlloyDB Express cluster deletion so PSC detachment propagation never fails silently
+                # Retry AlloyDB Express cluster deletion for up to 240s so PSC detachment / post-create
+                # reconciliation never causes teardown to give up early.
                 c_del: dict[str, Any] | None = None
-                for attempt in range(6):
+                del_retry_deadline = time.monotonic() + 240.0
+                while time.monotonic() < del_retry_deadline:
                     try:
                         c_del = await self._gcp_req(
                             client,
@@ -590,7 +592,9 @@ class ExpressOrchestrator:
                         if "404" in str(exc):
                             c_del = None
                             break
-                        await asyncio.sleep(3.0 * (attempt + 1))
+                        print(f"[teardown] waiting to delete {cid}: {str(exc)[:220]}", flush=True)
+                        await emit("slot_tick", phase="deleting", substep="Waiting for private endpoint detach...")
+                        await asyncio.sleep(6.0)
 
                 if c_del and c_del.get("name"):
                     try:
@@ -598,11 +602,11 @@ class ExpressOrchestrator:
                             client,
                             f"https://alloydb.googleapis.com/v1beta/{c_del['name']}",
                             timeout_s=900.0,
-                            poll_s=3.0,
+                            poll_s=4.0,
                             on_tick=lambda: emit("slot_tick", phase="deleting", substep="Deleting AlloyDB Express & freeing slot"),
                         )
-                    except (RuntimeError, TimeoutError):
-                        pass
+                    except (RuntimeError, TimeoutError) as exc:
+                        print(f"[teardown] wait_op warning for {cid}: {exc}", flush=True)
 
                 delete_s = max(0.1, round(time.monotonic() - t_del, 1))
                 await emit(
