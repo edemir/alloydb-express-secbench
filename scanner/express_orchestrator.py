@@ -574,11 +574,11 @@ class ExpressOrchestrator:
                             await self._wait_gcp_op(
                                 client,
                                 f"https://alloydb.googleapis.com/v1beta/{c_del['name']}",
-                                timeout_s=180.0,
-                                poll_s=2.0,
+                                timeout_s=900.0,
+                                poll_s=3.0,
                                 on_tick=lambda: emit("slot_tick", phase="deleting", substep="Deleting AlloyDB Express & freeing slot"),
                             )
-                    except RuntimeError:
+                    except (RuntimeError, TimeoutError):
                         pass
 
                 await asyncio.gather(_del_ip(), _del_cluster())
