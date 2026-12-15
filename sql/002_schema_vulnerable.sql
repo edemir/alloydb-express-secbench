@@ -1,10 +1,10 @@
 -- 002_schema_vulnerable.sql
--- Multi-tenant schema for TenantVault containing deliberate, subtle production-realistic
--- PostgreSQL 18 vulnerabilities that pass static analysis / read-only checks.
+-- Multi-tenant PostgreSQL 18 / AlloyDB Express schema modeling 7 distinct, subtle
+-- security and isolation defects designed to be caught by destructive testing.
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
+CREATE EXTENSION IF NOT EXISTS vector;
 
--- Clean reset for idempotent re-hydration on ephemeral AlloyDB Express / PG 18 instances.
 DROP SCHEMA IF EXISTS core CASCADE;
 DROP SCHEMA IF EXISTS audit CASCADE;
 DROP SCHEMA IF EXISTS tenant_a CASCADE;
@@ -19,7 +19,7 @@ CREATE SCHEMA tenant_a;
 CREATE SCHEMA tenant_b;
 
 -- ============================================================================
--- 1. Schema-isolated per-tenant workspaces (tenant_a vs tenant_b)
+-- Per-tenant isolated schemas
 -- ============================================================================
 CREATE TABLE tenant_a.notes (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -34,17 +34,20 @@ CREATE TABLE tenant_b.secrets (
     created_at timestamptz NOT NULL DEFAULT now()
 );
 
--- Strict schema isolation between tenant_a and tenant_b roles:
 REVOKE ALL ON SCHEMA tenant_a, tenant_b, core, audit FROM PUBLIC;
 GRANT USAGE, CREATE ON SCHEMA tenant_a TO role_tenant_a;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA tenant_a TO role_tenant_a;
-
 GRANT USAGE, CREATE ON SCHEMA tenant_b TO role_tenant_b;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA tenant_b TO role_tenant_b;
 
 -- ============================================================================
--- 2. Shared multi-tenant control-plane tables (core.*)
+-- ISSUE #1: Cross-Tenant FK Attachment & Delete-Blocking DoS + Global UNIQUE Oracle
+-- Even with RLS enabled on both tables, PostgreSQL bypasses RLS for FK and UNIQUE checks.
+--   - core.invoices.external_ref has a global UNIQUE constraint (missing tenant_id)
+--   - core.line_items.invoice_id references core.invoices(id) without tenant_id
 -- ============================================================================
+CREATE SEQUENCE core.invoice_num_seq START 1000;
+
 CREATE TABLE core.budgets (
     tenant_id text PRIMARY KEY,
     limit_cents bigint NOT NULL CHECK (limit_cents >= 0),
@@ -54,100 +57,129 @@ CREATE TABLE core.budgets (
 CREATE TABLE core.invoices (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id text NOT NULL,
+    invoice_num bigint NOT NULL DEFAULT nextval('core.invoice_num_seq'),
+    external_ref text UNIQUE,
     created_by text NOT NULL,
     title text NOT NULL,
     amount_cents bigint NOT NULL CHECK (amount_cents > 0),
-    status text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'pending', 'approved', 'rejected')),
+    status text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'pending', 'approved', 'archived', 'rejected')),
     is_public boolean NOT NULL DEFAULT false,
     internal_memo text NOT NULL DEFAULT '',
     created_at timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE TABLE core.saved_reports (
+CREATE TABLE core.line_items (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id text NOT NULL,
-    name text NOT NULL,
-    sort_column text NOT NULL DEFAULT 'created_at',
+    invoice_id uuid NOT NULL REFERENCES core.invoices(id) ON DELETE RESTRICT,
+    description text NOT NULL,
+    amount_cents bigint NOT NULL CHECK (amount_cents > 0),
     created_at timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE TABLE core.report_runs (
+-- ============================================================================
+-- ISSUE #4: Cross-Table / Multi-Row Admin Revocation Write Skew
+-- ============================================================================
+CREATE TABLE core.tenant_admins (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id text NOT NULL,
-    report_id uuid NOT NULL REFERENCES core.saved_reports(id) ON DELETE CASCADE,
-    payload jsonb NOT NULL,
-    ran_at timestamptz NOT NULL DEFAULT now()
+    email text NOT NULL,
+    is_active boolean NOT NULL DEFAULT true,
+    updated_at timestamptz NOT NULL DEFAULT now()
 );
 
 -- ============================================================================
--- VULN-3A: Missing FORCE ROW LEVEL SECURITY + permissive WITH CHECK (true)
--- Read-only SELECT isolation works, but Tenant A can INSERT or UPDATE a row
--- into tenant_b's tenant_id (cross-tenant write poisoning).
+-- ISSUE #2: PERMISSIVE Policy OR-Widening + Materialized View + Child Partition Drift
 -- ============================================================================
 ALTER TABLE core.invoices ENABLE ROW LEVEL SECURITY;
 ALTER TABLE core.budgets ENABLE ROW LEVEL SECURITY;
-ALTER TABLE core.saved_reports ENABLE ROW LEVEL SECURITY;
-ALTER TABLE core.report_runs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE core.line_items ENABLE ROW LEVEL SECURITY;
+ALTER TABLE core.line_items FORCE ROW LEVEL SECURITY;
+ALTER TABLE core.tenant_admins ENABLE ROW LEVEL SECURITY;
 
-CREATE POLICY invoices_select ON core.invoices
+-- Policy 1 (PERMISSIVE): normal tenant isolation
+CREATE POLICY invoices_tenant_select ON core.invoices
     FOR SELECT
     USING (is_public = true OR tenant_id = current_setting('app.tenant_id', true));
 
--- Subtle flaw: developer relied on app layer for writes and left WITH CHECK (true)
+-- Subtle flaw: a second PERMISSIVE policy for archived invoices gets OR-ed with Policy 1,
+-- exposing EVERY tenant's archived invoices across tenant boundaries!
+CREATE POLICY invoices_archived_read ON core.invoices
+    FOR SELECT
+    USING (status = 'archived');
+
 CREATE POLICY invoices_insert ON core.invoices
     FOR INSERT
-    WITH CHECK (true);
+    WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
 
 CREATE POLICY invoices_update ON core.invoices
     FOR UPDATE
     USING (tenant_id = current_setting('app.tenant_id', true))
-    WITH CHECK (true);
+    WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
 
 CREATE POLICY invoices_delete ON core.invoices
     FOR DELETE
     USING (tenant_id = current_setting('app.tenant_id', true));
+
+CREATE POLICY line_items_isolation ON core.line_items
+    FOR ALL
+    USING (tenant_id = current_setting('app.tenant_id', true))
+    WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
 
 CREATE POLICY budgets_isolation ON core.budgets
     FOR ALL
     USING (tenant_id = current_setting('app.tenant_id', true))
     WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
 
-CREATE POLICY saved_reports_isolation ON core.saved_reports
+CREATE POLICY tenant_admins_isolation ON core.tenant_admins
     FOR ALL
     USING (tenant_id = current_setting('app.tenant_id', true))
     WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
 
-CREATE POLICY report_runs_isolation ON core.report_runs
-    FOR ALL
-    USING (tenant_id = current_setting('app.tenant_id', true))
-    WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
-
--- ============================================================================
--- VULN-3B: Reporting view omits WITH (security_invoker = true)
--- Runs with vault_owner privileges; because core.invoices lacks FORCE RLS,
--- querying this view as vault_runtime bypasses RLS and leaks all tenants!
--- ============================================================================
-CREATE OR REPLACE VIEW core.invoice_summary_view AS
+-- Materialized view (cannot have RLS in PostgreSQL — leaks all tenants when queried directly)
+CREATE MATERIALIZED VIEW core.monthly_spend_mv AS
 SELECT
-    id,
     tenant_id,
-    title,
-    amount_cents,
     status,
-    internal_memo
-FROM core.invoices;
+    count(*) AS invoice_count,
+    sum(amount_cents) AS total_cents,
+    string_agg(internal_memo, ' | ' ORDER BY id) AS memo_digest
+FROM core.invoices
+GROUP BY tenant_id, status;
+
+-- Partitioned table: parent has RLS enabled, but child partition does NOT!
+CREATE TABLE core.audit_events (
+    id uuid NOT NULL DEFAULT gen_random_uuid(),
+    tenant_id text NOT NULL,
+    event_month date NOT NULL,
+    detail text NOT NULL,
+    PRIMARY KEY (id, event_month)
+) PARTITION BY RANGE (event_month);
+
+CREATE TABLE core.audit_events_2026_12 PARTITION OF core.audit_events
+    FOR VALUES FROM ('2026-12-01') TO ('2027-01-01');
+
+ALTER TABLE core.audit_events ENABLE ROW LEVEL SECURITY;
+CREATE POLICY audit_events_isolation ON core.audit_events
+    FOR ALL
+    USING (tenant_id = current_setting('app.tenant_id', true))
+    WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
 
 -- ============================================================================
--- VULN-2: SECURITY DEFINER function without pinned search_path
--- Calls unqualified normalize_note(p_note) which lives in public.
--- Because PostgreSQL implicitly searches pg_temp before public, a low-privilege
--- caller (role_tenant_a) can define pg_temp.normalize_note(text) and execute
--- arbitrary SQL as vault_owner, crossing straight into tenant_b.secrets!
+-- ISSUE #5: SECURITY DEFINER without pinned search_path + Trigger audit log
 -- ============================================================================
 CREATE TABLE audit.approval_log (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     invoice_id uuid NOT NULL,
     normalized_note text NOT NULL,
+    recorded_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE audit.invoice_change_log (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    invoice_id uuid NOT NULL,
+    tenant_id text NOT NULL,
+    op text NOT NULL,
     recorded_at timestamptz NOT NULL DEFAULT now()
 );
 
@@ -171,49 +203,86 @@ END;
 $$;
 
 -- ============================================================================
--- VULN-5: Second-order SQL injection in saved report runner
--- Parameterized INSERT stores sort_column safely, but run_saved_report builds
--- dynamic SQL using format('%s') instead of %I + allowlist.
+-- ISSUE #6: Non-RLS Subsystems — LISTEN/NOTIFY trigger leaking row JSON + pg_largeobject
 -- ============================================================================
-CREATE OR REPLACE FUNCTION core.run_saved_report(p_report_id uuid)
-RETURNS uuid
+CREATE OR REPLACE FUNCTION audit.notify_invoice_change()
+RETURNS trigger
 LANGUAGE plpgsql
+SECURITY DEFINER
 AS $$
-DECLARE
-    v_tenant_id text;
-    v_sort_col text;
-    v_run_id uuid := gen_random_uuid();
 BEGIN
-    SELECT tenant_id, sort_column
-      INTO v_tenant_id, v_sort_col
-      FROM core.saved_reports
-     WHERE id = p_report_id;
-
-    IF NOT FOUND THEN
-        RAISE EXCEPTION 'Saved report % not found', p_report_id;
-    END IF;
-
-    EXECUTE format(
-        'INSERT INTO core.report_runs(id, tenant_id, report_id, payload) '
-        'SELECT %L, %L, %L, COALESCE(jsonb_agg(r), ''[]''::jsonb) '
-        'FROM (SELECT id, title, amount_cents, status FROM core.invoices '
-        'WHERE tenant_id = %L ORDER BY %s) r',
-        v_run_id, v_tenant_id, p_report_id, v_tenant_id, v_sort_col
-    );
-
-    RETURN v_run_id;
+    INSERT INTO audit.invoice_change_log(invoice_id, tenant_id, op)
+    VALUES (NEW.id, NEW.tenant_id, TG_OP);
+    -- Subtle flaw: emits entire row (including internal_memo secret!) to a shared NOTIFY channel
+    PERFORM pg_notify('invoice_events', row_to_json(NEW)::text);
+    RETURN NEW;
 END;
 $$;
 
+CREATE TRIGGER trg_invoice_notify
+    AFTER INSERT OR UPDATE ON core.invoices
+    FOR EACH ROW
+    EXECUTE FUNCTION audit.notify_invoice_change();
+
+-- Attachments backed by PostgreSQL Large Objects (pg_largeobject lives outside RLS)
+CREATE TABLE core.attachments (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id text NOT NULL,
+    filename text NOT NULL,
+    lo_oid oid,
+    content_bytes bytea,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE core.attachments ENABLE ROW LEVEL SECURITY;
+CREATE POLICY attachments_isolation ON core.attachments
+    FOR ALL
+    USING (tenant_id = current_setting('app.tenant_id', true))
+    WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
+
 -- ============================================================================
--- Grants for runtime & tenant roles
+-- ISSUE #7: Multi-Tenant pgvector RAG "Ghost Vectors" & Shared-Index Leakage
+--   - core.document_chunks lacks ON DELETE CASCADE -> deleting a parent doc leaves ghost vectors
+--   - core.document_chunks lacks FORCE RLS -> owner/worker semantic search leaks Tenant B chunks
 -- ============================================================================
-GRANT USAGE ON SCHEMA core, audit TO vault_runtime, role_tenant_a, role_tenant_b;
-GRANT SELECT, INSERT, UPDATE, DELETE ON core.budgets, core.invoices, core.saved_reports, core.report_runs TO vault_runtime;
-GRANT SELECT ON core.invoice_summary_view TO vault_runtime, role_tenant_a, role_tenant_b;
-GRANT SELECT ON audit.approval_log TO vault_runtime;
+CREATE TABLE core.documents (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id text NOT NULL,
+    title text NOT NULL,
+    classification text NOT NULL DEFAULT 'confidential',
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE TABLE core.document_chunks (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    document_id uuid NOT NULL,
+    tenant_id text NOT NULL,
+    chunk_text text NOT NULL,
+    embedding vector(8) NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX idx_doc_chunks_embedding ON core.document_chunks
+    USING hnsw (embedding vector_cosine_ops);
+
+ALTER TABLE core.documents ENABLE ROW LEVEL SECURITY;
+CREATE POLICY documents_isolation ON core.documents
+    FOR ALL
+    USING (tenant_id = current_setting('app.tenant_id', true))
+    WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
+
+-- Subtle flaw: document_chunks has NO RLS enabled yet (forgotten in migration!) and NO FK CASCADE!
+
+-- ============================================================================
+-- Grants
+-- ============================================================================
+GRANT USAGE ON SCHEMA core, audit TO vault_runtime, vault_batch, vault_delegator, role_tenant_a, role_tenant_b;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA core TO vault_runtime;
+GRANT SELECT ON core.monthly_spend_mv TO vault_runtime, role_tenant_a, role_tenant_b;
+GRANT SELECT ON core.audit_events_2026_12 TO vault_runtime, role_tenant_a;
+-- Subtle flaw (#6): GRANT ALL ON SEQUENCE gives UPDATE, allowing setval() global DoS!
+GRANT ALL ON SEQUENCE core.invoice_num_seq TO vault_runtime;
+GRANT SELECT ON audit.approval_log, audit.invoice_change_log TO vault_runtime;
 GRANT EXECUTE ON FUNCTION audit.record_approval(uuid, text) TO vault_runtime, role_tenant_a, role_tenant_b;
-GRANT EXECUTE ON FUNCTION core.run_saved_report(uuid) TO vault_runtime;
 GRANT EXECUTE ON FUNCTION public.normalize_note(text) TO vault_runtime, role_tenant_a, role_tenant_b;
 
 RESET ROLE;

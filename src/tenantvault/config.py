@@ -12,16 +12,18 @@ def _parse_bool(val: str | None, default: bool = True) -> bool:
     return val.strip().lower() in {"1", "true", "yes", "on"}
 
 
-@dataclass(frozen=True)
+@dataclass
 class Settings:
     runtime_dsn: str
     batch_dsn: str
+    delegator_dsn: str
     admin_dsn: str
     tenant_a_dsn: str
     vuln_mode: bool = True
     pool_min_size: int = 0
     pool_max_size: int = 4
     connect_timeout: float = 35.0
+    target_label: str = "Local PostgreSQL 18 (pgvector)"
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -38,6 +40,10 @@ class Settings:
                 "BATCH_DATABASE_URL",
                 f"postgresql://vault_batch:vault_batch_pw@{host}:{port}/{db}",
             ),
+            delegator_dsn=os.getenv(
+                "DELEGATOR_DATABASE_URL",
+                f"postgresql://vault_delegator:vault_delegator_pw@{host}:{port}/{db}",
+            ),
             admin_dsn=os.getenv(
                 "ADMIN_DATABASE_URL",
                 f"postgresql://postgres:dev_admin_password@{host}:{port}/{db}",
@@ -50,4 +56,10 @@ class Settings:
             pool_min_size=int(os.getenv("DB_POOL_MIN_SIZE", "0")),
             pool_max_size=int(os.getenv("DB_POOL_MAX_SIZE", "4")),
             connect_timeout=float(os.getenv("DB_CONNECT_TIMEOUT", "35")),
+            target_label=os.getenv(
+                "TARGET_LABEL",
+                "AlloyDB Express (PostgreSQL 18)"
+                if os.getenv("ALLOYDB_CLUSTER_ID")
+                else "Local PostgreSQL 18 (pgvector)",
+            ),
         )

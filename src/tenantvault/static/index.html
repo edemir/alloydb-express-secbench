@@ -1,0 +1,473 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AlloyDB Express — Destructive Security Workbench</title>
+  <style>
+    :root {
+      --bg: #0a0e17;
+      --panel: #121826;
+      --panel-2: #182032;
+      --border: #253047;
+      --text: #e6edf7;
+      --muted: #8fa1be;
+      --blue: #4f8cff;
+      --cyan: #22d3ee;
+      --green: #22c55e;
+      --green-bg: rgba(34, 197, 94, 0.12);
+      --red: #ef4444;
+      --red-bg: rgba(239, 68, 68, 0.14);
+      --amber: #f59e0b;
+      --amber-bg: rgba(245, 158, 11, 0.14);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: radial-gradient(circle at top right, #13203b 0%, var(--bg) 50%);
+      color: var(--text);
+      font-family: var(--sans);
+      min-height: 100vh;
+      line-height: 1.5;
+    }
+    .container {
+      max-width: 1220px;
+      margin: 0 auto;
+      padding: 28px 22px 64px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      margin-bottom: 24px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 20px;
+    }
+    .brand h1 {
+      margin: 0 0 6px;
+      font-size: 1.55rem;
+      letter-spacing: -0.02em;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .brand p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+    .badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .badge {
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      padding: 5px 10px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      color: var(--muted);
+    }
+    .badge.mode-vulnerable {
+      color: #fca5a5;
+      background: var(--red-bg);
+      border-color: rgba(239, 68, 68, 0.45);
+      font-weight: 700;
+    }
+    .badge.mode-patched {
+      color: #86efac;
+      background: var(--green-bg);
+      border-color: rgba(34, 197, 94, 0.45);
+      font-weight: 700;
+    }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 22px;
+      align-items: center;
+    }
+    button, .btn-link {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--text);
+      padding: 10px 16px;
+      border-radius: 10px;
+      font-size: 0.88rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: transform 0.08s ease, background 0.15s ease, border-color 0.15s ease;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    button:hover:not(:disabled), .btn-link:hover {
+      border-color: var(--blue);
+      background: #1f2b44;
+    }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    button.primary {
+      background: linear-gradient(135deg, #2563eb, #0284c7);
+      border-color: #3b82f6;
+      color: #fff;
+    }
+    button.primary:hover:not(:disabled) {
+      background: linear-gradient(135deg, #1d4ed8, #0369a1);
+    }
+    button.patch {
+      background: rgba(34, 197, 94, 0.16);
+      border-color: rgba(34, 197, 94, 0.5);
+      color: #86efac;
+    }
+    button.vuln {
+      background: rgba(245, 158, 11, 0.14);
+      border-color: rgba(245, 158, 11, 0.45);
+      color: #fcd34d;
+    }
+    .status-msg {
+      margin-left: auto;
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      color: var(--cyan);
+    }
+    .kpis {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+      gap: 12px;
+      margin-bottom: 26px;
+    }
+    .kpi {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+    .kpi .label {
+      font-size: 0.76rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+    }
+    .kpi .val {
+      font-size: 1.45rem;
+      font-weight: 700;
+      margin-top: 4px;
+      font-family: var(--mono);
+    }
+    .kpi .val.pass { color: var(--green); }
+    .kpi .val.fail { color: var(--red); }
+    h2 {
+      font-size: 1.05rem;
+      letter-spacing: -0.01em;
+      margin: 26px 0 12px;
+      color: #cbd5e1;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+      gap: 14px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      transition: border-color 0.2s ease;
+    }
+    .card.pass { border-color: rgba(34, 197, 94, 0.45); }
+    .card.fail { border-color: rgba(239, 68, 68, 0.55); background: linear-gradient(180deg, rgba(239,68,68,0.06), var(--panel)); }
+    .card.running { border-color: rgba(34, 211, 238, 0.65); }
+    .card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 10px;
+    }
+    .check-id {
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      color: var(--cyan);
+    }
+    .cat {
+      font-size: 0.72rem;
+      color: var(--muted);
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      padding: 2px 8px;
+      border-radius: 999px;
+      display: inline-block;
+      margin-left: 6px;
+    }
+    .pill {
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+    .pill.idle { background: var(--panel-2); color: var(--muted); }
+    .pill.running { background: rgba(34, 211, 238, 0.16); color: var(--cyan); }
+    .pill.pass { background: var(--green-bg); color: #86efac; }
+    .pill.fail { background: var(--red-bg); color: #fca5a5; }
+    .card-title {
+      font-weight: 650;
+      font-size: 0.96rem;
+    }
+    .card-summary {
+      font-size: 0.85rem;
+      color: var(--muted);
+      margin: 0;
+    }
+    details {
+      margin-top: auto;
+      border-top: 1px solid var(--border);
+      padding-top: 8px;
+    }
+    summary {
+      cursor: pointer;
+      font-size: 0.78rem;
+      font-family: var(--mono);
+      color: var(--blue);
+      user-select: none;
+    }
+    pre {
+      margin: 8px 0 0;
+      padding: 10px;
+      background: #080c14;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-family: var(--mono);
+      font-size: 0.75rem;
+      color: #cbd5e1;
+      overflow-x: auto;
+    }
+    .crawl-list {
+      display: grid;
+      gap: 10px;
+    }
+    .crawl-row {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+    .crawl-row.fail { border-color: rgba(239, 68, 68, 0.5); }
+    .crawl-row.pass { border-color: rgba(34, 197, 94, 0.4); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="brand">
+        <h1>AlloyDB Express — Destructive Security Workbench</h1>
+        <p>Disposable PostgreSQL 18 sandbox for agent-driven isolation, concurrency, subsystem &amp; pgvector RAG audits.</p>
+      </div>
+      <div class="badges">
+        <span class="badge" id="badge-target">Target: loading...</span>
+        <span class="badge" id="badge-pg">PG: ...</span>
+        <span class="badge" id="badge-vec">pgvector: ...</span>
+        <span class="badge" id="badge-mode">MODE: ...</span>
+      </div>
+    </header>
+
+    <div class="toolbar">
+      <button class="primary" id="btn-run">▶ Run Agent Destructive Hammer (7+1 Probes)</button>
+      <button class="patch" id="btn-patch">✓ Apply Hardening Patch &amp; Re-Hydrate</button>
+      <button class="vuln" id="btn-vuln">↺ Reset to Vulnerable Baseline</button>
+      <a class="btn-link" id="btn-export" href="/api/report/markdown" style="display:none;">⬇ Export Markdown Report</a>
+      <span class="status-msg" id="status-msg">Ready.</span>
+    </div>
+
+    <div class="kpis">
+      <div class="kpi">
+        <div class="label">Overall Posture</div>
+        <div class="val" id="kpi-overall">—</div>
+      </div>
+      <div class="kpi">
+        <div class="label">Destructive Probes Passed</div>
+        <div class="val" id="kpi-probes">0 / 8</div>
+      </div>
+      <div class="kpi">
+        <div class="label">Schema Crawler Checks</div>
+        <div class="val" id="kpi-crawl">0 / 7</div>
+      </div>
+      <div class="kpi">
+        <div class="label">Blast Radius on Prod</div>
+        <div class="val pass">0% (Isolated)</div>
+      </div>
+    </div>
+
+    <h2>7+1 Destructive Agent Probes</h2>
+    <div class="grid" id="probes-grid"></div>
+
+    <h2>Zero-Config Generic Schema Crawler (Works on Any Hydrated Prod Schema)</h2>
+    <div class="crawl-list" id="crawl-list">
+      <div class="crawl-row"><span style="color:var(--muted)">Click <b>Run Agent Destructive Hammer</b> to crawl pg_class, pg_policies, pg_constraint, pg_parameter_acl, pg_sequences &amp; pg_auth_members.</span></div>
+    </div>
+  </div>
+
+  <script>
+    const PROBE_SKELETONS = [
+      { check_id: "CHK-1-FK-UNIQUE-DOS", category: "Constraints vs RLS", title: "Cross-Tenant FK Attachment, Delete-DoS & UNIQUE Oracle" },
+      { check_id: "CHK-2-PERMISSIVE-MV-PART", category: "RLS Policy & Catalog Drift", title: "PERMISSIVE OR-Widening, Materialized View & Partition Drift" },
+      { check_id: "CHK-3-POOL-BLEED", category: "Pool & Session Lifecycle", title: "Fault-Induced Pool GUC Bleed & Advisory Lock Leak" },
+      { check_id: "CHK-4-CONCURRENCY-SKEW", category: "Transaction Isolation", title: "Concurrent Budget Double-Spend & Last-Admin Write Skew" },
+      { check_id: "CHK-5-ROLE-GUARDRAIL-ESCAPE", category: "Roles & Execution Context", title: "SET ROLE Escalation, session_replication_role Bypass & SECDEF" },
+      { check_id: "CHK-6-NON-RLS-SUBSYSTEMS", category: "Non-RLS Postgres Subsystems", title: "Sequence setval() DoS, LISTEN/NOTIFY Sniffing & pg_largeobject" },
+      { check_id: "CHK-7-PGVECTOR-GHOSTS", category: "AlloyDB AI / Vector RAG", title: "Multi-Tenant pgvector Ghost Vectors & Shared-Index Leak" },
+      { check_id: "CHK-8-NOISY-NEIGHBOR", category: "AlloyDB Express Guardrails", title: "Noisy-Neighbor Runaway Query Termination (statement_timeout)" },
+    ];
+
+    const $ = (id) => document.getElementById(id);
+
+    function renderSkeletons() {
+      const grid = $("probes-grid");
+      grid.innerHTML = PROBE_SKELETONS.map((p) => `
+        <div class="card" id="card-${p.check_id}">
+          <div class="card-head">
+            <div><span class="check-id">${p.check_id}</span><span class="cat">${p.category}</span></div>
+            <span class="pill idle" id="pill-${p.check_id}">IDLE</span>
+          </div>
+          <div class="card-title">${p.title}</div>
+          <p class="card-summary" id="sum-${p.check_id}">Waiting for agent run...</p>
+          <details id="det-${p.check_id}" style="display:none;">
+            <summary>View live PostgreSQL 18 evidence</summary>
+            <pre id="ev-${p.check_id}"></pre>
+          </details>
+        </div>
+      `).join("");
+    }
+
+    async function refreshStatus() {
+      const res = await fetch("/api/status");
+      const data = await res.json();
+      $("badge-target").textContent = `Target: ${data.target_label}`;
+      $("badge-pg").textContent = `PG: ${data.postgres_version.split(" ")[0]}`;
+      $("badge-vec").textContent = `pgvector: ${data.pgvector_enabled ? "ON" : "OFF"}`;
+      const modeEl = $("badge-mode");
+      modeEl.textContent = `MODE: ${data.mode.toUpperCase()}`;
+      modeEl.className = `badge mode-${data.mode}`;
+    }
+
+    function setBusy(busy, msg) {
+      $("btn-run").disabled = busy;
+      $("btn-patch").disabled = busy;
+      $("btn-vuln").disabled = busy;
+      if (msg) $("status-msg").textContent = msg;
+    }
+
+    async function switchMode(mode) {
+      setBusy(true, `Hydrating database in '${mode}' mode...`);
+      try {
+        const res = await fetch("/api/mode", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode }),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        await refreshStatus();
+        renderSkeletons();
+        $("crawl-list").innerHTML = `<div class="crawl-row"><span style="color:var(--muted)">Re-hydrated in <b>${mode}</b> mode. Click <b>Run Agent Destructive Hammer</b> to verify.</span></div>`;
+        $("kpi-overall").textContent = "—";
+        $("kpi-overall").className = "val";
+        $("kpi-probes").textContent = "0 / 8";
+        $("kpi-crawl").textContent = "0 / 7";
+        $("btn-export").style.display = "none";
+        setBusy(false, `Hydrated '${mode}' mode successfully.`);
+      } catch (err) {
+        setBusy(false, `Mode switch failed: ${err.message}`);
+      }
+    }
+
+    function runAudit() {
+      renderSkeletons();
+      $("crawl-list").innerHTML = "";
+      $("btn-export").style.display = "none";
+      setBusy(true, "Agent hammering disposable PostgreSQL 18 instance...");
+
+      let probesPassed = 0;
+      let crawlPassed = 0;
+      let crawlTotal = 0;
+
+      const es = new EventSource("/api/scan/stream");
+      es.onmessage = (evt) => {
+        const msg = JSON.parse(evt.data);
+        if (msg.type === "probe_start") {
+          const card = $(`card-${msg.check_id}`);
+          const pill = $(`pill-${msg.check_id}`);
+          if (card) card.className = "card running";
+          if (pill) { pill.className = "pill running"; pill.textContent = "HAMMERING..."; }
+          $("status-msg").textContent = `Running ${msg.check_id}...`;
+        } else if (msg.type === "probe_result") {
+          const r = msg.result;
+          const card = $(`card-${r.check_id}`);
+          const pill = $(`pill-${r.check_id}`);
+          if (r.passed) probesPassed++;
+          card.className = `card ${r.passed ? "pass" : "fail"}`;
+          pill.className = `pill ${r.passed ? "pass" : "fail"}`;
+          pill.textContent = r.passed ? "PASS" : "DEFECT CAUGHT";
+          $(`sum-${r.check_id}`).textContent = r.summary;
+          $(`det-${r.check_id}`).style.display = "block";
+          $(`ev-${r.check_id}`).textContent = JSON.stringify(r.evidence, null, 2);
+          $("kpi-probes").textContent = `${probesPassed} / 8`;
+        } else if (msg.type === "crawl_start") {
+          $("status-msg").textContent = "Running zero-config PostgreSQL 18 schema crawler...";
+        } else if (msg.type === "crawl_result") {
+          const f = msg.result;
+          crawlTotal++;
+          if (f.passed) crawlPassed++;
+          $("kpi-crawl").textContent = `${crawlPassed} / ${crawlTotal}`;
+          const row = document.createElement("div");
+          row.className = `crawl-row ${f.passed ? "pass" : "fail"}`;
+          row.innerHTML = `
+            <div>
+              <div><span class="check-id">${f.check_id}</span> &nbsp;<b>${f.title}</b></div>
+              <div style="font-size:0.84rem;color:var(--muted);margin-top:3px;">${f.summary}</div>
+            </div>
+            <span class="pill ${f.passed ? "pass" : "fail"}">${f.passed ? "PASS" : "FAIL"}</span>
+          `;
+          $("crawl-list").appendChild(row);
+        } else if (msg.type === "complete") {
+          es.close();
+          const ok = msg.report.all_passed;
+          $("kpi-overall").textContent = ok ? "ALL GREEN" : "DEFECTS FOUND";
+          $("kpi-overall").className = `val ${ok ? "pass" : "fail"}`;
+          $("btn-export").style.display = "inline-flex";
+          setBusy(false, ok ? "Audit complete: all guardrails held." : "Audit complete: subtle defects caught with live proof.");
+        }
+      };
+      es.onerror = () => {
+        es.close();
+        setBusy(false, "Stream interrupted.");
+      };
+    }
+
+    $("btn-run").addEventListener("click", runAudit);
+    $("btn-patch").addEventListener("click", () => switchMode("patched"));
+    $("btn-vuln").addEventListener("click", () => switchMode("vulnerable"));
+
+    renderSkeletons();
+    refreshStatus();
+  </script>
+</body>
+</html>

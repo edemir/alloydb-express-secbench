@@ -1,6 +1,6 @@
 services:
   postgres18:
-    image: postgres:18
+    image: pgvector/pgvector:pg18
     container_name: secbench-pg18
     environment:
       POSTGRES_DB: tenantvault
