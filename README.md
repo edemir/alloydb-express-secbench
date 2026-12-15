@@ -26,7 +26,18 @@ flowchart LR
 | `CHK-7-PGVECTOR-GHOSTS` | AlloyDB AI / Vector RAG | Deleting Tenant B's contract leaves **orphaned `pgvector` ghost chunks** (no `ON DELETE CASCADE`) and unfiltered shared-index search returns Tenant B's deleted secret to Tenant A. | Composite `(tenant_id, document_id)` FK `ON DELETE CASCADE` + `FORCE` `AS RESTRICTIVE` RLS on `core.document_chunks`. |
 | `CHK-8-NOISY-NEIGHBOR` | AlloyDB Express Guardrails | Missing `statement_timeout`, `lock_timeout`, `idle_in_transaction_session_timeout`, and `temp_file_limit` allow runaway queries to starve neighbors on 1–2 vCPU / 200-conn Express instances. | Role-scoped timeouts (`1500ms` statement, `500ms` lock, `3000ms` idle-in-tx, `64MB` temp_file_limit). |
 
-Plus a **Zero-Config Generic Schema Crawler** ([`scanner/schema_crawler.py`](scanner/schema_crawler.py)) that dynamically inspects *any* hydrated PostgreSQL 18 schema (`pg_class`, `pg_policies`, `pg_constraint.conenforced`, `pg_parameter_acl`, `pg_sequences`, `pg_auth_members`) without hardcoded table names.
+Plus two **schema-agnostic (zero hardcoded table names)** production tools:
+- **Zero-PII Prod Metadata Exporter** ([`scanner/schema_exporter.py`](scanner/schema_exporter.py)) — connects to a prod read pool (never reads user rows) and exports roles, PG 16–18 `pg_auth_members` (`inherit_option`/`set_option`), extensions, security flags, and table shapes (`< 10 KB`).
+- **Agentic Adversarial Seeder** ([`scanner/agent_seeder.py`](scanner/agent_seeder.py)) — introspects `pg_catalog` on *any* hydrated PostgreSQL 18 / AlloyDB Express schema, topologically sorts FKs, seeds paired `tenant_a`/`tenant_b` canaries, expands every `ENUM` and `CHECK IN (...)` lifecycle state for Tenant B, plants adversarially close `pgvector` embeddings (any dimension `N`), routes partitioned tables via child bounds, refreshes all materialized views, and outputs a JSON `SeedManifest` (also triggerable live via **⚡ Agent Auto-Seed** in the Workbench UI).
+- **Zero-Config Generic Schema Crawler** ([`scanner/schema_crawler.py`](scanner/schema_crawler.py)) — dynamically audits *any* hydrated PostgreSQL 18 schema (`pg_class`, `pg_policies`, PG 18 `pg_constraint.conenforced`, `pg_parameter_acl`, `pg_sequences`, `pg_auth_members`) while automatically filtering extension-owned AlloyDB views (`pg_depend`).
+
+```bash
+# Export zero-PII prod metadata manifest (roles, grants, flags, shapes)
+python -m scanner.schema_exporter --source-dsn "$PROD_READ_POOL_DSN" --output metadata.json
+
+# Auto-seed ANY hydrated AlloyDB Express schema with adversarial multi-tenant canaries
+python -m scanner.agent_seeder --admin-dsn "$EXPRESS_ADMIN_DSN"
+```
 
 ---
 

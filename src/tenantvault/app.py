@@ -22,8 +22,10 @@ from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.responses import HTMLResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from scanner.agent_seeder import seed_adversarial_database
 from scanner.hydrate import hydrate_database
 from scanner.integrity_suite import render_markdown_report, stream_full_suite
+from scanner.schema_exporter import export_metadata_manifest
 from tenantvault.config import Settings
 from tenantvault.db import DatabaseManager
 
@@ -151,6 +153,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     yield f"data: {json.dumps(event)}\n\n"
 
         return StreamingResponse(_event_gen(), media_type="text/event-stream")
+
+    @app.post("/api/auto-seed")
+    async def run_agent_seeder() -> dict[str, Any]:
+        manifest = await seed_adversarial_database(cfg.admin_dsn, truncate_first=True)
+        return manifest.to_dict()
+
+    @app.get("/api/metadata-export")
+    async def get_metadata_export() -> dict[str, Any]:
+        return await export_metadata_manifest(cfg.admin_dsn)
 
     @app.get("/api/report/markdown", response_class=PlainTextResponse)
     async def export_markdown_report() -> PlainTextResponse:

@@ -292,10 +292,23 @@
 
     <div class="toolbar">
       <button class="primary" id="btn-run">▶ Run Agent Destructive Hammer (7+1 Probes)</button>
+      <button id="btn-seed">⚡ Agent Auto-Seed (pg_catalog)</button>
       <button class="patch" id="btn-patch">✓ Apply Hardening Patch &amp; Re-Hydrate</button>
       <button class="vuln" id="btn-vuln">↺ Reset to Vulnerable Baseline</button>
       <a class="btn-link" id="btn-export" href="/api/report/markdown" style="display:none;">⬇ Export Markdown Report</a>
       <span class="status-msg" id="status-msg">Ready.</span>
+    </div>
+
+    <div id="seed-panel" class="card" style="display:none; margin-bottom:20px; border-color:rgba(79,140,255,0.5);">
+      <div class="card-head">
+        <div><span class="check-id">AGENT-SEEDER</span><span class="cat">Zero-Config pg_catalog Introspection</span></div>
+        <span class="pill pass" id="seed-pill">SEEDED</span>
+      </div>
+      <p class="card-summary" id="seed-summary"></p>
+      <details open>
+        <summary>View SeedManifest (topological order, lifecycle states, canaries &amp; pgvector targets)</summary>
+        <pre id="seed-json"></pre>
+      </details>
     </div>
 
     <div class="kpis">
@@ -371,9 +384,29 @@
 
     function setBusy(busy, msg) {
       $("btn-run").disabled = busy;
+      $("btn-seed").disabled = busy;
       $("btn-patch").disabled = busy;
       $("btn-vuln").disabled = busy;
       if (msg) $("status-msg").textContent = msg;
+    }
+
+    async function runAutoSeed() {
+      setBusy(true, "Agent introspecting pg_catalog & synthesizing adversarial canaries...");
+      try {
+        const res = await fetch("/api/auto-seed", { method: "POST" });
+        if (!res.ok) throw new Error(await res.text());
+        const m = await res.json();
+        const totalRows = Object.values(m.rows_inserted_by_table).reduce((a, b) => a + b, 0);
+        $("seed-panel").style.display = "flex";
+        $("seed-summary").textContent =
+          `Auto-seeded ${totalRows} adversarial rows across ${m.topological_order.length} tables ` +
+          `(${m.tenant_b_canaries.length} Tenant B canary tokens, ${m.vector_targets.length} pgvector target(s), ` +
+          `${m.refreshed_matviews.length} materialized view(s) refreshed).`;
+        $("seed-json").textContent = JSON.stringify(m, null, 2);
+        setBusy(false, "Zero-config adversarial seeding complete.");
+      } catch (err) {
+        setBusy(false, `Auto-seed failed: ${err.message}`);
+      }
     }
 
     async function switchMode(mode) {
@@ -463,6 +496,7 @@
     }
 
     $("btn-run").addEventListener("click", runAudit);
+    $("btn-seed").addEventListener("click", runAutoSeed);
     $("btn-patch").addEventListener("click", () => switchMode("patched"));
     $("btn-vuln").addEventListener("click", () => switchMode("vulnerable"));
 
